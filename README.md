@@ -6,17 +6,10 @@
 
 需要 macOS 14 或更新版本、能写入 `/Applications` 的账户、Xcode Command Line Tools 和正在运行的 [FlClash](https://github.com/chen08209/FlClash/releases/latest)。缺少开发工具时，在终端运行 `xcode-select --install`，等安装完成再继续。
 
-仓库为私有时，先接受 GitHub 协作邀请。安装 [GitHub CLI](https://cli.github.com/) 并使用获邀账户登录。已配置好 GitHub 访问的用户可直接克隆。
+在终端执行以下命令即可从公开仓库安装。请保留个人目录下的 `app-proxy` 文件夹，后续更新会用到它。
 
 ```sh
-gh auth login --hostname github.com --git-protocol https
-gh auth setup-git --hostname github.com
-```
-
-在终端执行以下命令。保留克隆到个人目录的 `app-proxy` 文件夹，后续更新会用到它。
-
-```sh
-gh repo clone lffpeng/app-proxy "$HOME/app-proxy"
+git clone https://github.com/lffpeng/app-proxy.git "$HOME/app-proxy"
 "$HOME/app-proxy/update.command"
 ```
 
