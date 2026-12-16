@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 final class AppProxyModel: ObservableObject {
     enum Status {
         case checking, ready, noBridge, updateBridge, noFlClash, flClashStopped, noSOCKSPort
-        case starting, approval, configuration, paused
+        case starting, approval, configuration, paused, waitingForUpdate, missingAntigravity
     }
 
     @Published private(set) var apps: [ListedApp] = []
@@ -24,6 +24,8 @@ final class AppProxyModel: ObservableObject {
     private static let selectedKey = "ProxiedApplicationPaths"
     private static let customKey = "AdditionalApplicationPaths"
     private static let agyPathKey = "AntigravityCLIPath"
+    private static let desktopPathKey = "AntigravityDesktopPath"
+    private var updateWindow = UpdateWindow()
     private var session: BridgeSession?
     private var activeProfile: BridgeProfile?
     private var failedProfile: BridgeProfile?
@@ -56,6 +58,26 @@ final class AppProxyModel: ObservableObject {
         return ListedApp.antigravityCLI(preferred: preferred, environmentPath: searchPath)
     }
 
+    private var desktopPath: String? { preferences.string(forKey: Self.desktopPathKey) }
+
+    var missingAntigravityNames: String {
+        let present = Set(apps.map(\.id))
+        let missing = selected.subtracting(present)
+        var names = [String]()
+        if missing.contains(ListedApp.antigravityCLIID) { names.append("agy CLI") }
+        if missing.contains(where: { $0 == desktopPath || $0.hasSuffix("/Antigravity.app") }) {
+            names.append("Antigravity 桌面端")
+        }
+        return names.joined(separator: " 和 ")
+    }
+
+    private func rememberDesktop() {
+        if let desktop = apps.first(where: { $0.bundleID == ListedApp.antigravityBundleID && selected.contains($0.id) }),
+           desktop.id != desktopPath {
+            preferences.set(desktop.id, forKey: Self.desktopPathKey)
+        }
+    }
+
     private func checkForUpdates() {
         guard !busy, !checking, !quitting else { return }
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -71,7 +93,8 @@ final class AppProxyModel: ObservableObject {
         let desktops = Set(apps.filter { $0.bundleID == ListedApp.antigravityBundleID }.map(\.url))
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: ListedApp.antigravityBundleID)
             .compactMap(\.bundleURL)
-        let locations = ListedApp.desktopLocations + running
+        let saved = selected.filter { $0 == desktopPath || $0.hasSuffix("/Antigravity.app") }
+        let locations = ListedApp.desktopLocations + running + saved.map { URL(fileURLWithPath: $0) }
         let paths = Set(locations.map { $0.standardizedFileURL.resolvingSymlinksInPath().path })
         let missing = desktops.contains { !FileManager.default.fileExists(atPath: $0.path) }
         let added = paths.subtracting(desktops.map(\.path)).contains { FileManager.default.fileExists(atPath: $0) }
@@ -121,20 +144,17 @@ final class AppProxyModel: ObservableObject {
             if FileManager.default.fileExists(atPath: path.path), let app = ListedApp(url: path) { found[app.id] = app }
         }
         if let cli = findCLI() { found[cli.id] = cli }
-        let desktops = found.values.filter { $0.bundleID == ListedApp.antigravityBundleID }
-        if !busy, desktops.count == 1, let desktop = desktops.first {
-            let missing = selected.filter { $0.hasSuffix("/Antigravity.app") && found[$0] == nil }
-            if !missing.isEmpty {
-                selected.subtract(missing)
-                selected.insert(desktop.id)
-                preferences.set(selected.sorted(), forKey: Self.selectedKey)
-            }
+        let migrated = ListedApp.migrateDesktop(in: selected, installed: found, rememberedPath: desktopPath)
+        if !busy, migrated != selected {
+            selected = migrated
+            preferences.set(selected.sorted(), forKey: Self.selectedKey)
         }
         apps = found.values.sorted { first, second in
             if first.sortPriority != second.sortPriority { return first.sortPriority < second.sortPriority }
             let order = first.name.localizedStandardCompare(second.name)
             return order == .orderedSame ? first.id < second.id : order == .orderedAscending
         }
+        rememberDesktop()
     }
 
     func refreshStatus() {
@@ -172,9 +192,16 @@ final class AppProxyModel: ObservableObject {
                 return
             }
             do {
+                let missing = !missingAntigravityNames.isEmpty
+                let retainRules = missing && activeProfile?.needsRelay == true &&
+                    activeProfile?.proxyConfigs.first?.port == detected
+                if updateWindow.shouldWait(missing: retainRules) {
+                    status = .waitingForUpdate
+                    return
+                }
                 let current = try profile(for: selected, port: detected)
                 if current == activeProfile && (session == nil || session?.running == true) {
-                    status = .ready
+                    status = missing ? .missingAntigravity : .ready
                 } else if current != nil && current == failedProfile {
                     status = .paused
                 } else {
@@ -228,6 +255,7 @@ final class AppProxyModel: ObservableObject {
                     try await activate(profile, paths: present)
                 }
                 selected = requested
+                rememberDesktop()
                 preferences.set(selected.sorted(), forKey: Self.selectedKey)
                 failedProfile = nil
             } catch {
@@ -461,6 +489,8 @@ struct AppProxyWindow: View {
                 case .approval: Text("请在系统设置中启用 ProxyBridge 网络扩展。")
                 case .configuration: Text("如果 macOS 询问，请允许添加网络配置。")
                 case .paused: Text("已保存的应用代理目前未生效。")
+                case .waitingForUpdate: Text("正在等待 \(model.missingAntigravityNames) 完成替换，暂时保留原规则。")
+                case .missingAntigravity: Text("暂未找到 \(model.missingAntigravityNames)，检测到后会自动恢复。")
                 }
             }
             .font(.system(size: 12))
@@ -535,7 +565,7 @@ struct AppProxyWindow: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.small)
-            .disabled(model.busy || (!selected && model.status != .ready && model.status != .paused))
+            .disabled(model.busy || (!selected && model.port == nil))
             .accessibilityIdentifier(app.accessibilityID)
             .accessibilityHint("打开时应用 FlClash 代理规则")
         }

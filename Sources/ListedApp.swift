@@ -17,8 +17,12 @@ struct ListedApp: Identifiable {
     var installFiles: [URL] {
         if isCommandLine { return commandURLs }
         guard isAntigravity else { return [] }
-        return ["Contents/Info.plist", "Contents/MacOS/Antigravity", "Contents/Resources/bin/language_server"]
-            .map { url.appendingPathComponent($0) }
+        // Watch directories as well, in case an update renames the helper or main executable.
+        let files = ["Contents/Info.plist", "Contents/MacOS", "Contents/Resources/bin",
+                     "Contents/Resources/bin/language_server"]
+        var watched = files.map { url.appendingPathComponent($0) }
+        if let executable = Bundle(url: url)?.executableURL { watched.append(executable) }
+        return watched
     }
     var id: String { isCommandLine ? Self.antigravityCLIID : url.path }
     var accessibilityID: String { isCommandLine ? Self.antigravityCLIID : bundleID ?? name }
@@ -97,6 +101,34 @@ struct ListedApp: Identifiable {
             }
         }
         return found.isEmpty ? nil : Self(commands: found)
+    }
+
+    // Migrate paths saved by earlier releases only when the replacement is unambiguous.
+    static func migrateDesktop(in selection: Set<String>, installed: [String: ListedApp],
+                               rememberedPath: String?) -> Set<String> {
+        let desktops = installed.values.filter { $0.bundleID == antigravityBundleID }
+        guard desktops.count == 1, let desktop = desktops.first else { return selection }
+        let missing = selection.filter { path in
+            (path == rememberedPath || path.hasSuffix("/Antigravity.app")) && installed[path] == nil
+        }
+        guard !missing.isEmpty else { return selection }
+        return selection.subtracting(missing).union([desktop.id])
+    }
+}
+
+// An updater may remove the previous binary before publishing its replacement.
+// Keep the old path rules for a bounded time during that gap.
+struct UpdateWindow {
+    private var deadline: ContinuousClock.Instant?
+
+    mutating func shouldWait(missing: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+        guard missing else {
+            deadline = nil
+            return false
+        }
+        let end = deadline ?? now.advanced(by: .seconds(12))
+        deadline = end
+        return now < end
     }
 }
 

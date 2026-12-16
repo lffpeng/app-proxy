@@ -1,10 +1,12 @@
 import Foundation
 
-// Run from the project root with the swiftc command in README.md.
+// Run with ./test.sh. Fixtures never replace installed applications.
 @main
 struct AntigravityRegression {
     static func main() throws {
         try checkUpdates()
+        try checkDesktopMigration()
+        checkUpdateWindow()
         checkServerName()
         print("Antigravity routing tests passed")
     }
@@ -51,8 +53,59 @@ struct AntigravityRegression {
         let updated = try profile()
         let stable = try profile()
         precondition(updated != redirected && updated == stable)
+        try files.removeItem(at: command)
+        let replacementCLI = home.appendingPathComponent("agy-cli")
+        try files.moveItem(at: after, to: replacementCLI)
+        let moved = ListedApp.antigravityCLI(preferred: command, home: home, environmentPath: home.path)!
+        precondition(moved.id == ListedApp.antigravityCLIID && moved.commandURLs.contains(replacementCLI))
         let off = try BridgeProfile(apps: [], port: 7890)
         precondition(!off.needsRelay && off.proxyRules.isEmpty)
+    }
+
+    private static func checkDesktopMigration() throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: home) }
+        func desktop(_ name: String) throws -> ListedApp {
+            let app = home.appendingPathComponent(name + ".app")
+            let contents = app.appendingPathComponent("Contents")
+            let bin = contents.appendingPathComponent("MacOS")
+            try files.createDirectory(at: bin, withIntermediateDirectories: true)
+            try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: bin.appendingPathComponent(name))
+            let plist = ["CFBundleIdentifier": ListedApp.antigravityBundleID, "CFBundleExecutable": name,
+                         "CFBundlePackageType": "APPL", "CFBundleName": name]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: contents.appendingPathComponent("Info.plist"))
+            return ListedApp(url: app)!
+        }
+        let oldPath = home.appendingPathComponent("Original.app").path
+        let original: Set<String> = [oldPath, ListedApp.antigravityCLIID]
+        let app = try desktop("Renamed")
+        let migrated = ListedApp.migrateDesktop(in: original, installed: [app.id: app], rememberedPath: oldPath)
+        precondition(migrated == [app.id, ListedApp.antigravityCLIID])
+        let second = try desktop("Another")
+        let ambiguous = ListedApp.migrateDesktop(in: original, installed: [app.id: app, second.id: second],
+                                                 rememberedPath: oldPath)
+        precondition(ambiguous == original)
+        let profile = try BridgeProfile(apps: [app], port: 7890)
+        precondition(profile.proxyRules[1].processNames.contains(app.id + "/Contents/*"))
+        precondition(!profile.proxyRules[1].processNames.contains(".local/bin/agy"))
+        let newHelper = app.url.appendingPathComponent("Contents/Resources/bin/renamed_helper")
+        try files.createDirectory(at: newHelper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: newHelper)
+        let replaced = try BridgeProfile(apps: [app], port: 7890)
+        precondition(replaced != profile)
+    }
+
+    private static func checkUpdateWindow() {
+        var window = UpdateWindow()
+        let start = ContinuousClock.now
+        precondition(window.shouldWait(missing: true, now: start))
+        precondition(window.shouldWait(missing: true, now: start + .seconds(8)))
+        precondition(!window.shouldWait(missing: true, now: start + .seconds(12)))
+        precondition(!window.shouldWait(missing: false, now: start + .seconds(13)))
+        precondition(window.shouldWait(missing: true, now: start + .seconds(14)))
+        precondition(!window.shouldWait(missing: false, now: start + .seconds(15)))
     }
 
     private static func checkServerName() {

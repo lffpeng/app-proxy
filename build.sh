@@ -9,6 +9,9 @@ trap '/bin/rm -rf "$stage"' EXIT
 bundle="$stage/$name.app"
 /bin/mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 /bin/cp Info.plist "$bundle/Contents/Info.plist"
+if [[ -n "${APP_PROXY_REVISION:-}" ]]; then
+  /usr/bin/plutil -insert AppProxyRevision -string "$APP_PROXY_REVISION" "$bundle/Contents/Info.plist"
+fi
 if [[ -f AppIcon.icns ]]; then
   /bin/cp AppIcon.icns "$bundle/Contents/Resources/"
 fi
